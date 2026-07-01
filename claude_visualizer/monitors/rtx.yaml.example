@@ -1,0 +1,43 @@
+# Sample configuration for the bundled RTX GPU monitor
+# (claude_visualizer/monitors/rtx_gpu.py).
+#
+# This file is seeded automatically by install.sh into
+# ~/.claude-visualizer/rtx.yaml.example — it is NEVER auto-activated.
+#
+# To enable the monitor:
+#   1. Copy this file to ~/.claude-visualizer/rtx.yaml
+#   2. Edit ssh_host (and any other fields) for your GPU host
+#   3. Restart claude-visualizer
+#
+# The monitor connects to ssh_host over SSH (using the system `ssh` binary,
+# key-based auth only — BatchMode=yes, so no password prompts) and runs
+# `nvidia-smi --query-gpu=... --format=csv,noheader,nounits` to collect
+# live utilization / VRAM / temperature / power metrics.
+
+# Required: hostname or IP of the machine with the NVIDIA GPU(s).
+ssh_host: 192.168.68.10
+
+# Optional (defaults shown below).
+
+# SSH username used to connect.
+# ssh_user: root
+
+# Path to an SSH private key (passed as `-i <path>`). Omit to use the
+# default key(s) already loaded in your SSH agent / ~/.ssh/config.
+# ssh_key: /home/you/.ssh/id_ed25519
+
+# SSH port.
+# ssh_port: 22
+
+# Seconds to wait for the SSH connection before giving up.
+# connect_timeout_seconds: 4
+
+# How often (seconds) to poll for fresh GPU metrics. Floored at 0.5s.
+# poll_interval_seconds: 3.0
+
+# Text label shown in the status bar (e.g. "GPU[0] util 45% | ...").
+# label: GPU
+
+# Path/name of the nvidia-smi binary on the REMOTE host (e.g. if it is not
+# on the default PATH for non-interactive SSH sessions).
+# nvidia_smi: nvidia-smi

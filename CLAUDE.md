@@ -193,6 +193,89 @@ Routing is by event type: `FileModifiedEvent` → MRU + diff queue; `CommandEven
   last-known line `dim` when the latest fetch failed.
   Layout: ` CPU n% │ RAM n% <free>G free │ load x.x │ Ceph r/wM·ri/wio │
   Net ↓ ↑ │ ⚙ run/tot VMs`. Seeded automatically by `install.sh`'s generic loop.
+  `monitors/rtx_gpu.py` is a THIRD drop-in monitor — a live NVIDIA RTX GPU status
+  line pulled over SSH from a remote host (e.g. the beast, `192.168.68.45`).
+  Filename sorts AFTER `proxmox_perf.py` and BEFORE `zzz_machine_stats.py`, so the
+  registry stacks it below the Proxmox perf line and above local machine-stats.
+  Zero edits to core modules. Config: `Monitor.__init__` reads
+  `~/.claude-visualizer/rtx.yaml` (path injectable for tests) into an `RtxConfig`
+  dataclass — `ssh_host` (required), `ssh_user="root"`, `ssh_key=None`,
+  `ssh_port=22`, `connect_timeout_seconds=4`, `poll_interval_seconds=3.0` (floored
+  at `0.5`), `label="GPU"`, `nvidia_smi="nvidia-smi"`. Missing file, malformed
+  YAML, a non-mapping top-level document, or a missing/empty `ssh_host` are ALL
+  caught by `Monitor.__init__` (`FileNotFoundError, ValueError, KeyError,
+  TypeError, yaml.YAMLError`) and treated identically as "no config"
+  (`self._config = None`) — never a crash. **Data pull**: the system `ssh` binary
+  via `subprocess` (NO paramiko, no new dependency). `_build_ssh_command(cfg)` is a
+  PURE argv builder: `ssh -o BatchMode=yes -o ConnectTimeout=<t> -o
+  StrictHostKeyChecking=accept-new [-i key] -p <port> user@host "<nvidia_smi>
+  --query-gpu=index,name,utilization.gpu,memory.used,memory.total,
+  temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits"`.
+  `Monitor._build_command()` is a thin wrapper around it and the ONLY seam
+  overridden by tests (a subclass can point it at a real local script instead of
+  a real ssh transport — the anti-mock regression test
+  `TestRealSubprocessFetch::test_background_fetch_populates_snapshot_via_real_subprocess`
+  proves the B1 daemon thread actually runs `subprocess.run` end-to-end and
+  populates `_snapshot`, without mocking `subprocess` and without a real GPU/SSH
+  host). `_fetch()` runs the argv with a hard timeout of
+  `connect_timeout_seconds + 3` and returns `None` on ANY failure (non-zero exit,
+  `TimeoutExpired`, `OSError`) — stale-snapshot retention, never fabricated.
+  `_parse_csv(text)` parses the `csv,noheader,nounits` output into a
+  `GpuSnapshot` (tuple of `GpuRecord`); a malformed row (wrong field count,
+  non-numeric value) invalidates the WHOLE result (`None`) rather than dropping
+  just that row — a stale snapshot beats a partially-fabricated one.
+  **Background polling (B1)**: identical pattern to `proxmox_cluster.py` —
+  `_submit_fetch()` creates a plain `concurrent.futures.Future` + a
+  `threading.Thread(daemon=True)` (daemon set before `start()`); `_polled_once:
+  bool` + `_last_poll: float` throttle sentinel (NOT the `_last_poll==0.0`
+  ambiguous sentinel — same documented gotcha). NO `ThreadPoolExecutor`.
+  **Rendering**: `render_rtx_bar(snapshot, *, stale=False, label="GPU") -> Text`
+  uses FIXED-WIDTH numeric fields (anti-jitter) and a leading space (`"
+  GPU[0] …"`) so the left edge aligns with the other stacked bars. Per-GPU
+  segment: `<label>[i] <bar> NNN% │ VRAM <bar> NNN%  NN.N/ NN.NG │ NNN°C │ NNN/NNNW`.
+  BOTH the **util** and **VRAM** fields are a shared-geometry 12-char `█`/`░`
+  bar (`_BAR_WIDTH=12`, `_BAR_FILL`/`_BAR_EMPTY`) + a right-aligned `:>3`
+  percentage — the SAME bar style as `zzz_machine_stats.py::render_status_bar`'s
+  `_bar(pct)` helper (`filled = round(width * pct / 100)`, bar text styled by
+  colour, percent text plain/unstyled). Both bars are built by the single
+  shared closure `_gen_bar(pct, colour)`; util is coloured via `_util_colour(pct)`,
+  VRAM via `_vram_colour(pct)` — each keeping its OWN pre-existing threshold
+  values (NOT the CPU bar's thresholds — RTX util at 90% during inference is
+  normal, not alarming). The literal word "util" is dropped from the util
+  segment — the `<label>[i]` prefix + the bar make it self-evident. The VRAM
+  segment drops the old parenthesized `(NNN%)` text (now conveyed by the bar +
+  its own `:>3` percent) but KEEPS the `NN.N/ NN.NG` used/total figure for
+  context, appended after the percent (`f"  {used_gib:>5.1f}/{total_gib:>5.1f}G"`).
+  Multiple GPUs are joined with `" │ "` on the single line. Colour thresholds:
+  util bar green `<60`/yellow `<85`/red `≥85`; VRAM bar (used/total %) green `<75`/
+  yellow `<90`/red `≥90`; temp green `<70`/yellow `<83`/red `≥83`; power draw/limit is
+  always `dim`. `stale=True` dims the whole line via `Text.stylize("dim")`.
+  **Degraded tiers** (three, no fabrication, mirroring `proxmox_cluster.py`):
+  1. no config → `tick()` returns `""` (row suppressed entirely); 2. config
+  present but `_snapshot is None` (first poll still pending or failing) →
+  `"<label>: connecting…"` (no red badge); 3. a prior successful fetch exists but
+  the latest poll failed → `_fetch_failed=True`, `tick()` prepends a `bold red`
+  `⚠ <label> UNREACHABLE <age>` badge (age via a locally-defined `_humanize_age`:
+  Ns/Nm/Nh — deliberately NOT imported from `proxmox_cluster.py`, to keep the two
+  monitors decoupled) followed by the last-known GPU line rendered `stale=True`;
+  cleared on the next successful fetch. **Seeding**: `install.sh`'s
+  `seed_monitors()` seeds `rtx_gpu.py` automatically via its existing generic
+  `*.py` loop (no script change needed for that), and a SECOND step copies
+  `claude_visualizer/monitors/rtx.yaml.example` (a fully-commented sample with
+  every field documented, `ssh_host: 192.168.68.10`) into
+  `~/.claude-visualizer/rtx.yaml.example` — this is DELIBERATELY only ever the
+  `.example` file; seeding NEVER creates or overwrites a live `rtx.yaml`, so the
+  SSH-polling monitor is never silently auto-activated with a placeholder host.
+  A user must manually copy `rtx.yaml.example` → `rtx.yaml` and edit `ssh_host`
+  to enable it. E2E live driver: `scripts/e2e_rtx_monitor_live.py` boots the REAL
+  app via `run_test()` against a temp `projects_root` + temp `monitors_dir`
+  seeded with a wrapper `Monitor` subclass whose `_build_command()` points at a
+  real local fake-`nvidia-smi` shell script (works fully offline, no real
+  GPU/SSH needed) — asserts the rendered bar contains the util/VRAM/temp/power
+  segments, exercises all three degraded tiers (missing config → suppressed;
+  connecting…; stale + UNREACHABLE badge via a script that flips from success to
+  failure via a marker file), and writes a real SVG. Run:
+  `TEXTUAL=headless .venv/bin/python scripts/e2e_rtx_monitor_live.py out.svg`.
 - **`ui/panels.py`** — pure formatters + thin `Static` widgets (no IO/parse on
   the render path). MRU: `format_mru_row`/`render_mru` + `MruFilesPanel`. Diff
   (story #3): `shorten_model` (strips `claude-`), `format_diff_header`

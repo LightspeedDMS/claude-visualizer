@@ -30,6 +30,10 @@ _INSTALL_SH = _REPO_ROOT / "install.sh"
 _SHIPPED_MONITOR = (
     _REPO_ROOT / "claude_visualizer" / "monitors" / "zzz_machine_stats.py"
 )
+_SHIPPED_RTX_MONITOR = _REPO_ROOT / "claude_visualizer" / "monitors" / "rtx_gpu.py"
+_SHIPPED_RTX_EXAMPLE = (
+    _REPO_ROOT / "claude_visualizer" / "monitors" / "rtx.yaml.example"
+)
 
 
 def _run_seed(tmp_home: Path) -> subprocess.CompletedProcess:
@@ -190,3 +194,80 @@ class TestAC6InstallSeedMonitorsExtra:
         assert (
             "CPU" in combined
         ), f"Expected 'CPU' in tick() output after seeding, got: {combined[:200]}"
+
+
+class TestRtxExampleSeeding:
+    """RTX GPU monitor: rtx_gpu.py is seeded via the existing generic *.py
+    loop (no install.sh change needed for that); rtx.yaml.example is seeded
+    as a documented sample into ~/.claude-visualizer/ (top-level, NOT the
+    monitors/ subdir — config files live beside where rtx.yaml would go).
+    Seeding must NEVER create/overwrite a live rtx.yaml (no auto-activation).
+    """
+
+    def test_rtx_monitor_copied_to_home(self, tmp_path: Path):
+        """rtx_gpu.py is copied into <HOME>/.claude-visualizer/monitors/ via
+        the existing generic *.py seeding loop — regression proof that the
+        new bundled monitor ships automatically."""
+        tmp_home = tmp_path / "home"
+        tmp_home.mkdir()
+
+        result = _run_seed(tmp_home)
+        assert result.returncode == 0, (
+            f"--seed-monitors-only failed (exit {result.returncode}):\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+
+        seeded = tmp_home / ".claude-visualizer" / "monitors" / "rtx_gpu.py"
+        assert seeded.exists(), f"Expected seeded file at {seeded}"
+        assert (
+            seeded.read_bytes() == _SHIPPED_RTX_MONITOR.read_bytes()
+        ), "Seeded rtx_gpu.py content differs from shipped source"
+
+    def test_rtx_yaml_example_seeded_into_home(self, tmp_path: Path):
+        """rtx.yaml.example is seeded into <HOME>/.claude-visualizer/
+        (top-level), matching content of the shipped source."""
+        tmp_home = tmp_path / "home"
+        tmp_home.mkdir()
+
+        result = _run_seed(tmp_home)
+        assert result.returncode == 0, (
+            f"--seed-monitors-only failed (exit {result.returncode}):\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+
+        seeded_example = tmp_home / ".claude-visualizer" / "rtx.yaml.example"
+        assert seeded_example.exists(), f"Expected seeded file at {seeded_example}"
+        assert (
+            seeded_example.read_bytes() == _SHIPPED_RTX_EXAMPLE.read_bytes()
+        ), "Seeded rtx.yaml.example content differs from shipped source"
+
+    def test_seeding_never_creates_live_rtx_yaml(self, tmp_path: Path):
+        """Seeding must NOT create a live rtx.yaml — only the .example file.
+        A live rtx.yaml would silently auto-activate SSH polling against a
+        placeholder host, which must never happen without explicit user action.
+        """
+        tmp_home = tmp_path / "home"
+        tmp_home.mkdir()
+
+        result = _run_seed(tmp_home)
+        assert result.returncode == 0
+
+        live_cfg = tmp_home / ".claude-visualizer" / "rtx.yaml"
+        assert not live_cfg.exists(), "Seeding must never create a live rtx.yaml"
+
+    def test_seeding_never_overwrites_existing_live_rtx_yaml(self, tmp_path: Path):
+        """If the user already has a real rtx.yaml, re-seeding must leave it
+        untouched (seeding only ever writes the .example, never the live file)."""
+        tmp_home = tmp_path / "home"
+        cfg_dir = tmp_home / ".claude-visualizer"
+        cfg_dir.mkdir(parents=True)
+        live_cfg = cfg_dir / "rtx.yaml"
+        user_content = "ssh_host: 192.168.68.45\nlabel: BEAST\n"
+        live_cfg.write_text(user_content, encoding="utf-8")
+
+        result = _run_seed(tmp_home)
+        assert result.returncode == 0
+
+        assert (
+            live_cfg.read_text(encoding="utf-8") == user_content
+        ), "Seeding must never modify an existing live rtx.yaml"

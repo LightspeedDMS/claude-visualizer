@@ -39,6 +39,19 @@ seed_monitors() {
     cp -f "$src" "$dst_dir/$base"
   done
   info "Monitor files seeded into $dst_dir"
+
+  # Seed documented *.yaml.example sample configs (e.g. rtx.yaml.example) into
+  # the TOP-LEVEL config dir (not monitors/) — this is where a live config
+  # like rtx.yaml would live. Only the .example is ever written; a live
+  # config file is NEVER created or overwritten here (no auto-activation of
+  # a monitor that talks to the network, e.g. SSH for the RTX GPU monitor).
+  local cfg_dir="$HOME/.claude-visualizer"
+  mkdir -p "$cfg_dir"
+  for example in "$src_dir"/*.yaml.example; do
+    [ -e "$example" ] || continue
+    cp -f "$example" "$cfg_dir/$(basename "$example")"
+  done
+  info "Sample config examples seeded into $cfg_dir"
 }
 
 # Testable seam: invoke just the seed logic without triggering venv/pip work.
